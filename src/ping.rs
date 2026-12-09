@@ -6,13 +6,9 @@ use std::net::{IpAddr, SocketAddr, TcpStream as StdTcpStream};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// The edition a server answering both Java and Bedrock is recorded as.
-///
-/// server-service calls it `hybrid` since its migration 0034 (June 2026,
-/// `46ba834`) and rejects anything else. This sent `java_bedrock`, the old
-/// name, so every server found to answer Bedrock too was refused with
-/// "Invalid game edition." on every probe and never marked.
-const HYBRID_EDITION: &str = "hybrid";
+/// The edition a server answering both Java and Bedrock is recorded as
+/// (server-service's name, see `leavepulse_bedrock_ping::Edition`).
+const HYBRID_EDITION: &str = leavepulse_bedrock_ping::Edition::Hybrid.as_str();
 
 use chrono::Utc;
 use hickory_resolver::TokioAsyncResolver;
@@ -22,7 +18,6 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tracing::{debug, info, warn};
 
-use crate::bedrock;
 use crate::config::{ServerApiSettings, Settings};
 use crate::geo::GeoCache;
 use crate::grpc_clients::server::v1::{UpdateServerEditionRequest, UpdateServerFaviconRequest};
@@ -699,8 +694,8 @@ async fn poll_bedrock(
     country_code: &str,
     fail_payload: impl FnOnce() -> Value,
 ) -> PollResult {
-    match bedrock::ping_bedrock(host, port, timeout).await {
-        Some(status) => {
+    match leavepulse_bedrock_ping::ping(host, port, timeout).await {
+        Ok(status) => {
             let motd = if status.motd_line2.is_empty() {
                 status.motd.clone()
             } else {
@@ -726,8 +721,8 @@ async fn poll_bedrock(
                 favicon: String::new(), // Bedrock doesn't have favicons.
             }
         }
-        None => {
-            debug!("Bedrock status failed for server {server_id} {host}:{port}");
+        Err(error) => {
+            debug!("Bedrock status failed for server {server_id} {host}:{port}: {error}");
             PollResult {
                 payload: fail_payload(),
                 status_ok: false,
@@ -788,7 +783,9 @@ pub async fn maybe_update_favicon(
 
 /// Probe whether a Java server also supports Bedrock via RakNet.
 pub async fn probe_bedrock_support(host: &str, port: u16, timeout: Duration) -> bool {
-    bedrock::ping_bedrock(host, port, timeout).await.is_some()
+    leavepulse_bedrock_ping::ping(host, port, timeout)
+        .await
+        .is_ok()
 }
 
 /// Check and potentially probe bedrock support, updating state and server-service.
@@ -797,9 +794,7 @@ pub async fn maybe_probe_bedrock(state: &mut ServerState, settings: &Settings) {
         return;
     }
 
-    let bedrock_port = state
-        .bedrock_port
-        .unwrap_or(crate::models::BEDROCK_DEFAULT_PORT);
+    let bedrock_port = leavepulse_bedrock_ping::probe_port(state.bedrock_port);
     let timeout = Duration::from_secs_f64(settings.collector.status_timeout_seconds);
 
     let start = Instant::now();

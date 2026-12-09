@@ -1,0 +1,19 @@
+[package]
+name = "leavepulse-bedrock-ping"
+version = "0.1.0"
+edition = "2024"
+description = "Minecraft Bedrock server status over RakNet's unconnected ping, and the edition rule LeavePulse's poller and launcher share."
+license-file = "../../LICENSE"
+publish = false
+
+[features]
+default = ["tokio"]
+tokio = ["dep:tokio"]
+serde = ["dep:serde"]
+
+[dependencies]
+tokio = { version = "1", features = ["net", "time"], optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["net", "time", "rt", "macros"] }

@@ -7,7 +7,7 @@ use rand::Rng;
 use serde_json::Value;
 
 pub const JAVA_DEFAULT_PORT: u16 = 25565;
-pub const BEDROCK_DEFAULT_PORT: u16 = 19132;
+pub const BEDROCK_DEFAULT_PORT: u16 = leavepulse_bedrock_ping::DEFAULT_PORT;
 
 /// Per-server polling state held in memory.
 pub struct ServerState {

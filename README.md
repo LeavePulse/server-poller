@@ -27,7 +27,7 @@
 ## 🧩 Key Components
 
 - **`ping.rs`**: The heart of the service. Manages connection lifecycles and handles protocol-specific handshake logic.
-- **`bedrock.rs`**: RakNet Unconnected Ping/Pong for Bedrock servers.
+- **`crates/bedrock-ping`** (`leavepulse-bedrock-ping`): RakNet Unconnected Ping/Pong for Bedrock servers and the java/bedrock/hybrid edition rule, shared with the launcher.
 - **`collector.rs`**: Orchestrates high-concurrency workers with configurable rate-limiting and backoff strategies.
 - **`change_detection.rs`**: Compares incoming snapshots with the last known state to trigger events only when data actually changes.
 - **`metrics.rs`**: Exports real-time telemetry for monitoring worker performance and probe health.
