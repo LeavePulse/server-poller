@@ -1,9 +1,13 @@
-//! Minecraft Bedrock server status over RakNet's unconnected ping, and the
-//! edition rule built on it. Shared by server-poller (the catalog's numbers)
-//! and the LeavePulse launcher (what a player sees), so both read a server the
-//! same way.
+//! Minecraft Bedrock server status, and the edition rule built on it. Shared
+//! by server-poller (the catalog's numbers) and the LeavePulse launcher (what
+//! a player sees), so both read a server the same way.
 //!
-//! Protocol reference: <https://wiki.bedrock.dev/servers/raknet>
+//! A Bedrock server answers over one of two transports. Bedrock Dedicated
+//! Server 26.x speaks only NetherNet: [`nethernet`] asks its TCP signaling
+//! port. Geyser and older servers speak RakNet: the unconnected ping below.
+//! [`ping`] asks both and says which answered.
+//!
+//! RakNet reference: <https://wiki.bedrock.dev/servers/raknet>
 //!
 //! Unconnected Ping (0x01):
 //!   [u8 packet_id=0x01] [i64 client_time] [16 bytes magic] [i64 client_guid]
@@ -15,6 +19,10 @@
 //! The MOTD payload is semicolon-delimited:
 //!   Edition;MOTD1;Protocol;Version;Online;MaxPlayers;ServerUID;MOTD2;Gamemode;GamemodeNum;PortV4;PortV6
 
+pub mod nethernet;
+
+#[cfg(feature = "tokio")]
+pub use nethernet::ping_nethernet;
 use std::hash::{BuildHasher, Hasher};
 
 /// The port a Bedrock server listens on unless it says otherwise.
@@ -31,7 +39,28 @@ const UNCONNECTED_PONG_ID: u8 = 0x1c;
 /// id(1) + time(8) + guid(8) + magic(16) + string length(2).
 const PONG_HEADER: usize = 35;
 
-/// A Bedrock server's answer to an unconnected ping.
+/// How a Bedrock server answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "lowercase"))]
+pub enum Transport {
+    /// The TCP signaling port's join check (Bedrock Dedicated Server 26.x).
+    Nethernet,
+    /// An unconnected pong over UDP (Geyser, older servers).
+    Raknet,
+}
+
+impl Transport {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Transport::Nethernet => "nethernet",
+            Transport::Raknet => "raknet",
+        }
+    }
+}
+
+/// A Bedrock server's status. Over NetherNet every field but the transport
+/// may be empty: a release build answers its join check with no body.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
@@ -50,6 +79,14 @@ pub struct BedrockStatus {
     pub port_v4: Option<u16>,
     /// Round trip of the ping that got this answer; 0 when parsed alone.
     pub latency_ms: u64,
+    pub transport: Transport,
+}
+
+impl BedrockStatus {
+    /// Whether it says more than that the server is up.
+    pub fn has_details(&self) -> bool {
+        !self.version.is_empty() || !self.motd.is_empty() || self.online_players.is_some()
+    }
 }
 
 /// What a server was found to speak: the names server-service stores
@@ -73,9 +110,9 @@ impl Edition {
         }
     }
 
-    /// The edition rule: a server answering Java's status and a Bedrock pong
-    /// is hybrid; one answering only one side is that side; `None` when
-    /// neither answered.
+    /// The edition rule: a server answering Java's status and Bedrock (over
+    /// either transport) is hybrid; one answering only one side is that side;
+    /// `None` when neither answered.
     pub fn from_answers(java: bool, bedrock: bool) -> Option<Edition> {
         match (java, bedrock) {
             (true, true) => Some(Edition::Hybrid),
@@ -142,13 +179,59 @@ pub fn parse_pong(data: &[u8]) -> Option<BedrockStatus> {
         gamemode: field(8),
         port_v4: parts.get(10).and_then(|port| port.parse().ok()),
         latency_ms: 0,
+        transport: Transport::Raknet,
     })
 }
 
-/// Ping the Bedrock server at `host:port`, waiting at most `timeout` in all.
-/// A timeout is `ErrorKind::TimedOut`.
+/// Ask the Bedrock server at `host:port` over both transports at once,
+/// waiting at most `timeout` in all. NetherNet's answer wins; RakNet's is
+/// taken when NetherNet does not answer, or answers with no details and the
+/// pong follows shortly. Errors are RakNet's when both fail (`TimedOut` for
+/// silence), since a NetherNet refusal says less.
 #[cfg(feature = "tokio")]
 pub async fn ping(
+    host: &str,
+    port: u16,
+    timeout: std::time::Duration,
+) -> std::io::Result<BedrockStatus> {
+    let started = std::time::Instant::now();
+    let raknet = ping_raknet(host, port, timeout);
+    tokio::pin!(raknet);
+    let nethernet = tokio::select! {
+        biased;
+        nethernet = ping_nethernet(host, port, timeout) => nethernet,
+        raknet_first = &mut raknet => match raknet_first {
+            // A pong came first: NetherNet still gets the rest of the time.
+            Ok(pong) => {
+                let left = timeout.saturating_sub(started.elapsed());
+                return Ok(match ping_nethernet(host, port, left).await {
+                    Ok(status) if status.has_details() => status,
+                    _ => pong,
+                });
+            }
+            Err(_) => return ping_nethernet(host, port, timeout.saturating_sub(started.elapsed())).await,
+        },
+    };
+    match nethernet {
+        Ok(status) if status.has_details() => Ok(status),
+        Ok(status) => {
+            // Up, but bare: a Geyser answering both has a richer pong; wait a
+            // little for it rather than the whole timeout.
+            let grace = (started.elapsed() * 2).max(std::time::Duration::from_millis(150));
+            let left = timeout.saturating_sub(started.elapsed()).min(grace);
+            match tokio::time::timeout(left, raknet).await {
+                Ok(Ok(pong)) => Ok(pong),
+                _ => Ok(status),
+            }
+        }
+        Err(_) => raknet.await,
+    }
+}
+
+/// Ping the Bedrock server at `host:port` over RakNet only, waiting at most
+/// `timeout` in all. A timeout is `ErrorKind::TimedOut`.
+#[cfg(feature = "tokio")]
+pub async fn ping_raknet(
     host: &str,
     port: u16,
     timeout: std::time::Duration,
@@ -268,6 +351,7 @@ mod tests {
         let status = ping("127.0.0.1", port, std::time::Duration::from_secs(2))
             .await
             .unwrap();
+        assert_eq!(status.transport, Transport::Raknet);
         assert_eq!(status.motd, "Local");
         assert_eq!(status.max_players, Some(10));
     }
@@ -276,7 +360,7 @@ mod tests {
     async fn silence_times_out() {
         let server = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let port = server.local_addr().unwrap().port();
-        let error = ping("127.0.0.1", port, std::time::Duration::from_millis(100))
+        let error = ping_raknet("127.0.0.1", port, std::time::Duration::from_millis(100))
             .await
             .unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);

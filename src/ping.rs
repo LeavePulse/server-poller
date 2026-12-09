@@ -682,7 +682,8 @@ fn append_chat_text(value: &Value, output: &mut String) {
     }
 }
 
-/// Poll a Bedrock edition server via RakNet Unconnected Ping (UDP).
+/// Poll a Bedrock edition server: NetherNet's join check (TCP), with RakNet's
+/// unconnected ping (UDP) for Geyser and older servers.
 #[allow(clippy::too_many_arguments)]
 async fn poll_bedrock(
     server_id: &str,
@@ -715,6 +716,7 @@ async fn poll_bedrock(
                     "extra": {
                         "edition": status.edition,
                         "gamemode": status.gamemode,
+                        "transport": status.transport.as_str(),
                     },
                 }),
                 status_ok: true,
@@ -781,7 +783,7 @@ pub async fn maybe_update_favicon(
     }
 }
 
-/// Probe whether a Java server also supports Bedrock via RakNet.
+/// Probe whether a Java server also answers Bedrock, over either transport.
 pub async fn probe_bedrock_support(host: &str, port: u16, timeout: Duration) -> bool {
     leavepulse_bedrock_ping::ping(host, port, timeout)
         .await

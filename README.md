@@ -9,7 +9,7 @@
 - **Edition 2024 & Async-first:** Built on the latest Rust standards using `tokio` for massive concurrency and non-blocking I/O.
 - **Protocol-level Implementation:** 
     - **Java SLP:** Manual implementation of the Server List Ping protocol over TCP.
-    - **Bedrock (RakNet):** Implementation of Unconnected Ping over UDP for Bedrock edition support.
+    - **Bedrock (NetherNet and RakNet):** The join check on the TCP signaling port that Bedrock Dedicated Server 26.x answers (`GET /v1/join`), with RakNet's Unconnected Ping over UDP for Geyser and older servers; the result names the transport that answered.
 - **Efficient Syncing:** Uses a **Write-Ahead Log (WAL)**-inspired mechanism for reliable data synchronization and state persistence.
 - **Change Detection:** Intelligent delta-tracking to minimize database writes and network overhead.
 - **Observability:** Native Prometheus integration with fine-grained metrics for probe durations, failure rates, and worker saturation.
@@ -27,7 +27,7 @@
 ## 🧩 Key Components
 
 - **`ping.rs`**: The heart of the service. Manages connection lifecycles and handles protocol-specific handshake logic.
-- **`crates/bedrock-ping`** (`leavepulse-bedrock-ping`): RakNet Unconnected Ping/Pong for Bedrock servers and the java/bedrock/hybrid edition rule, shared with the launcher.
+- **`crates/bedrock-ping`** (`leavepulse-bedrock-ping`): Bedrock status over NetherNet (`GET /v1/join`) and RakNet (Unconnected Ping/Pong), and the java/bedrock/hybrid edition rule, shared with the launcher.
 - **`collector.rs`**: Orchestrates high-concurrency workers with configurable rate-limiting and backoff strategies.
 - **`change_detection.rs`**: Compares incoming snapshots with the last known state to trigger events only when data actually changes.
 - **`metrics.rs`**: Exports real-time telemetry for monitoring worker performance and probe health.
